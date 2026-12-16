@@ -1,6 +1,7 @@
-bazel-*
-/external
-MODULE.bazel.lock
+.conan2/
+build/
+build-asan/
+build-release/
 compile_commands.json
 db-data/
 *.o

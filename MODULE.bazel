@@ -1,9 +1,0 @@
-module(
-    name = "rinha_backend",
-    version = "0.1.0",
-)
-
-bazel_dep(name = "rules_cc", version = "0.2.30")
-bazel_dep(name = "yyjson", version = "0.10.0")
-bazel_dep(name = "postgres", version = "18.4.bcr.1")
-bazel_dep(name = "wolfd_bazel_compile_commands", version = "0.5.2", dev_dependency = True)
