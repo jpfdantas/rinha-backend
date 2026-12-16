@@ -8,18 +8,24 @@ Organização vertical inspirada em pacotes Go — código interno em inglês e 
 
 ```text
 src/
-├── main.c                  # Composition root: liga config, people handler e server
-├── config.{h,c}            # Variáveis de ambiente
+├── main.c                  # Composition root: CLI (--migrate) e inicialização do servidor
+├── config.{h,c}            # Configuração estrita via variáveis de ambiente (12-Factor)
+├── log.{h,c}               # Logs estruturados (JSON/texto) em stdout/stderr
+├── migrate.{h,c}           # Executor idempotente de migrações SQL (--migrate)
 ├── buf.{h,c}               # Buffer dinâmico com limite máximo
 ├── util.{h,c}              # UTF-8, data ISO, UUID v4, escape LIKE, literal TEXT[]
 ├── http.{h,c}              # HTTP/1.1 puro (sem conhecimento do domínio)
 ├── pg_pool.{h,c}           # Pool assíncrono libpq genérico
-├── server.{h,c}            # Reactor epoll genérico (delega via http_handler_t)
+├── server.{h,c}            # Reactor epoll genérico com graceful draining (SHUTDOWN_TIMEOUT_MS)
 └── people/                 # Fatia vertical do recurso /pessoas
     ├── person.{h,c}        # DTOs, validação de domínio e JSON (yyjson)
     ├── repository.{h,c}    # Prepared statements SQL e decodificação PGresult
     └── handler.{h,c}       # Roteamento /pessoas, /pessoas/:id, /contagem-pessoas
+db/
+└── migrations/             # Migrações SQL versionadas e idempotentes
 tests/
+├── config_test.c
+├── log_test.c
 ├── util_test.c
 ├── http_test.c
 └── people/
@@ -33,7 +39,8 @@ tests/
 - **`libpq` assíncrono com pool pré-alocado**: conexões não-bloqueantes registradas diretamente no `epoll` (`PQconnectStart`/`PQconnectPoll` → `PQsendPrepare` → `PQsendQueryPrepared`), fila FIFO de espera quando o pool satura e drenagem segura caso o cliente desconecte no meio de uma query.
 - **JSON via `yyjson` (Conan)**: parsing estrito para `POST /pessoas` (distinguindo `400` e `422`) e serialização segura usando `array_to_json(stack)::text` do PostgreSQL via `yyjson_mut_obj_add_raw`.
 - **PostgreSQL 17 durável (`logged`, `fsync=on`, `synchronous_commit=on`)**: coluna gerada `busca` usando função `IMMUTABLE` `stack_to_search_text(TEXT[])` e índice GIN `pg_trgm`.
-- **Dependências locais via Conan 2 + Meson**: `yyjson` e `libpq` declarados em `conanfile.txt`, instalados e compilados estaticamente em `.conan2/` (`CONAN_HOME=$(CURDIR)/.conan2`), integrados ao `meson.build` via `PkgConfigDeps` + `MesonToolchain` e indexados nativamente pelo `clangd` via `.clangd` (`build/compile_commands.json`).
+- **Dependências locais via Conan 2 + Meson**: `yyjson` e `libpq` declarados em `conanfile.txt` e travados em `conan.lock`, instalados e compilados estaticamente em `.conan2/` (`CONAN_HOME=$(CURDIR)/.conan2`), integrados ao `meson.build` via `PkgConfigDeps` + `MesonToolchain`, indexados pelo `clangd` e empacotados em **Distroless Debian 13** (`gcr.io/distroless/base-nossl-debian13:nonroot`).
+- **Conformidade 12-Factor App**: configuração obrigatória via ambiente (`DB_URL`, `PORT`, `SHUTDOWN_TIMEOUT_MS`, `LOG_LEVEL`, `LOG_FORMAT`, `MIGRATIONS_DIR`), logs estruturados em `stdout`/`stderr`, *graceful shutdown* com drenagem de requisições em voo e processo administrativo `--migrate` com `schema_migrations` e `pg_advisory_lock`.
 
 ## Limites de Recursos (`compose.yaml`)
 

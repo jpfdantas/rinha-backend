@@ -14,10 +14,22 @@ services:
           cpus: "0.20"
           memory: "100MB"
 
-  api01: &api
+  migrate:
     build:
       context: .
       dockerfile: Containerfile
+    image: localhost/rinha-c23-api:latest
+    command: ["--migrate"]
+    environment:
+      DB_URL: "postgresql://rinha:rinha@db:5432/rinha"
+      LOG_LEVEL: "info"
+      LOG_FORMAT: "json"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api01: &api
     image: localhost/rinha-c23-api:latest
     hostname: api01
     environment:
@@ -25,9 +37,12 @@ services:
       DB_URL: "postgresql://rinha:rinha@db:5432/rinha"
       DB_POOL_SIZE: "12"
       MAX_CONNS: "1024"
+      SHUTDOWN_TIMEOUT_MS: "5000"
+      LOG_LEVEL: "info"
+      LOG_FORMAT: "json"
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     deploy:
       resources:
         limits:
@@ -47,7 +62,6 @@ services:
       POSTGRES_PASSWORD: rinha
       POSTGRES_DB: rinha
     volumes:
-      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro,Z
       - ./db/postgresql.conf:/etc/postgresql/postgresql.conf:ro,Z
       - db-data:/var/lib/postgresql/data
     healthcheck:

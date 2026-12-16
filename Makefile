@@ -6,7 +6,7 @@ BUILD_DIR ?= build
 ASAN_DIR ?= build-asan
 RELEASE_DIR ?= build-release
 
-.PHONY: deps setup build test asan release clean distclean
+.PHONY: lock deps setup build test asan release migrate clean distclean
 
 define ensure_conan_profile
 	@if [ ! -f "$(CONAN_HOME)/profiles/default" ]; then \
@@ -22,9 +22,13 @@ define meson_configure
 	fi
 endef
 
+lock:
+	$(call ensure_conan_profile)
+	$(CONAN) lock create . --lockfile-out=conan.lock
+
 deps:
 	$(call ensure_conan_profile)
-	$(CONAN) install . --output-folder=$(BUILD_DIR) --build=missing
+	$(CONAN) install . --lockfile=conan.lock --output-folder=$(BUILD_DIR) --build=missing
 
 $(BUILD_DIR)/conan_meson_native.ini: conanfile.txt
 	@$(MAKE) deps
@@ -51,6 +55,9 @@ asan: $(BUILD_DIR)/conan_meson_native.ini meson.build
 release: $(BUILD_DIR)/conan_meson_native.ini meson.build
 	$(call meson_configure,$(RELEASE_DIR),$(RELEASE_FLAGS))
 	$(MESON) compile -C $(RELEASE_DIR)
+
+migrate: build
+	./$(BUILD_DIR)/rinha_server --migrate
 
 clean:
 	rm -rf $(BUILD_DIR) $(ASAN_DIR) $(RELEASE_DIR) compile_commands.json

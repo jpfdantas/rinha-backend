@@ -24,8 +24,8 @@ FROM toolchain AS deps
 WORKDIR /workspace
 ENV CONAN_HOME=/opt/conan-cache
 
-COPY conanfile.txt ./
-RUN conan profile detect && conan install . --output-folder=build --build=missing
+COPY conanfile.txt conan.lock ./
+RUN conan profile detect && conan install . --lockfile=conan.lock --output-folder=build --build=missing
 
 FROM deps AS source
 
@@ -63,6 +63,8 @@ FROM gcr.io/distroless/base-nossl-debian13:nonroot AS runtime
 
 COPY --from=builder --chown=65532:65532 \
     /workspace/build-release/rinha_server /usr/local/bin/rinha_server
+COPY --chown=65532:65532 \
+    db/migrations /usr/local/share/rinha/migrations
 
 USER nonroot
 EXPOSE 8080
