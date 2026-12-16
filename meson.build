@@ -31,6 +31,8 @@ rinha_core = static_library(
     'src/buf.c',
     'src/config.c',
     'src/http.c',
+    'src/log.c',
+    'src/migrate.c',
     'src/pg_pool.c',
     'src/server.c',
     'src/util.c',
@@ -55,6 +57,8 @@ executable(
 )
 
 unit_tests = {
+  'config_test': 'tests/config_test.c',
+  'log_test': 'tests/log_test.c',
   'util_test': 'tests/util_test.c',
   'http_test': 'tests/http_test.c',
   'person_test': 'tests/people/person_test.c',

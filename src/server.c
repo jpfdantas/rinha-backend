@@ -1,5 +1,7 @@
 #include "src/server.h"
 
+#include "src/log.h"
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -9,6 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
@@ -52,6 +55,9 @@ typedef struct {
     size_t write_offset;
     uint64_t last_activity_ms;
     uint64_t wait_started_ms;
+    uint64_t req_started_ms;
+    char req_method[16];
+    char req_path[128];
     alignas(max_align_t) unsigned char handler_state[SERVER_HANDLER_STATE_SIZE];
     buf_t read_buf;
     buf_t write_buf;
@@ -65,6 +71,8 @@ struct server {
     int timer_fd;
     int signal_fd;
     bool running;
+    bool draining;
+    uint64_t drain_deadline_ms;
 
     http_conn_t *conns;
     size_t *free_stack;
@@ -200,6 +208,9 @@ static void conn_close(server_t *srv, size_t idx) {
     c->keep_alive = false;
     c->close_after_write = false;
     c->write_offset = 0;
+    c->req_started_ms = 0;
+    c->req_method[0] = '\0';
+    c->req_path[0] = '\0';
     buf_reset(&c->read_buf);
     buf_reset(&c->write_buf);
     srv->free_stack[srv->free_top++] = idx;
@@ -259,10 +270,23 @@ static void send_reply(
     uint64_t now_ms
 ) {
     http_conn_t *c = &srv->conns[idx];
-    bool effective_keep_alive = keep_alive && !reply->force_close;
+    bool effective_keep_alive = keep_alive && !reply->force_close && !srv->draining;
     c->keep_alive = effective_keep_alive;
-    c->close_after_write = reply->force_close;
+    c->close_after_write = reply->force_close || srv->draining;
     c->write_offset = 0;
+
+    uint64_t latency_ms = (c->req_started_ms > 0 && now_ms >= c->req_started_ms)
+                              ? (now_ms - c->req_started_ms)
+                              : 0;
+    log_http_access(
+        c->req_method[0] != '\0' ? c->req_method : "-",
+        c->req_path[0] != '\0' ? c->req_path : "-",
+        reply->status,
+        latency_ms
+    );
+    c->req_method[0] = '\0';
+    c->req_path[0] = '\0';
+    c->req_started_ms = 0;
 
     bool built = false;
     if (reply->content_type != nullptr) {
@@ -303,6 +327,9 @@ static void try_process_read(server_t *srv, size_t idx, uint64_t now_ms) {
     }
 
     if (pst == HTTP_PARSE_ERROR) {
+        c->req_started_ms = now_ms;
+        snprintf(c->req_method, sizeof(c->req_method), "-");
+        snprintf(c->req_path, sizeof(c->req_path), "-");
         bool force_close = req->total_len == 0;
         if (req->total_len > 0) {
             buf_consume(&c->read_buf, req->total_len);
@@ -314,6 +341,14 @@ static void try_process_read(server_t *srv, size_t idx, uint64_t now_ms) {
         send_reply(srv, idx, &reply, req->keep_alive, now_ms);
         return;
     }
+
+    c->req_started_ms = now_ms;
+    size_t mlen = req->method_len < sizeof(c->req_method) - 1 ? req->method_len : sizeof(c->req_method) - 1;
+    memcpy(c->req_method, req->method, mlen);
+    c->req_method[mlen] = '\0';
+    size_t plen = req->path_len < sizeof(c->req_path) - 1 ? req->path_len : sizeof(c->req_path) - 1;
+    memcpy(c->req_path, req->path, plen);
+    c->req_path[plen] = '\0';
 
     c->keep_alive = req->keep_alive;
     buf_reset(&srv->body_scratch);
@@ -738,6 +773,66 @@ void server_destroy(server_t *srv) {
     free(srv);
 }
 
+static void begin_drain(server_t *srv, uint32_t signo, uint64_t now_ms) {
+    if (srv->draining) {
+        log_eventf(LOG_LEVEL_WARN, "server", "received second signal %u, forcing shutdown", signo);
+        srv->running = false;
+        return;
+    }
+    srv->draining = true;
+    srv->drain_deadline_ms = now_ms + srv->cfg.shutdown_timeout_ms;
+
+    if (srv->listen_fd >= 0) {
+        epoll_update(srv->epoll_fd, srv->listen_fd, EPOLLIN, 0, 0);
+        close(srv->listen_fd);
+        srv->listen_fd = -1;
+    }
+
+    for (size_t i = 0; i < srv->cfg.max_conns; i++) {
+        http_conn_t *c = &srv->conns[i];
+        if (c->state == CONN_FREE) {
+            continue;
+        }
+        if (c->state == CONN_READ && c->read_buf.len == 0) {
+            conn_close(srv, i);
+            continue;
+        }
+        c->keep_alive = false;
+        c->close_after_write = true;
+    }
+
+    size_t active = srv->cfg.max_conns - srv->free_top;
+    log_eventf(
+        LOG_LEVEL_INFO,
+        "server",
+        "received signal %u, draining %zu active connections (timeout=%ums)",
+        signo,
+        active,
+        srv->cfg.shutdown_timeout_ms
+    );
+}
+
+static void maybe_finish_drain(server_t *srv, uint64_t now_ms) {
+    if (!srv->draining || !srv->running) {
+        return;
+    }
+    size_t active = srv->cfg.max_conns - srv->free_top;
+    if (active == 0) {
+        log_event(LOG_LEVEL_INFO, "server", "all connections drained, shutting down");
+        srv->running = false;
+        return;
+    }
+    if (now_ms >= srv->drain_deadline_ms) {
+        log_eventf(
+            LOG_LEVEL_WARN,
+            "server",
+            "drain timeout reached with %zu active connections, forcing shutdown",
+            active
+        );
+        srv->running = false;
+    }
+}
+
 int server_run(server_t *srv) {
     if (srv == nullptr) {
         return 1;
@@ -745,9 +840,10 @@ int server_run(server_t *srv) {
     srv->running = true;
     pg_pool_start(srv->db, monotonic_ms());
 
-    fprintf(
-        stderr,
-        "rinha_server listening on :%u (pool=%zu, max_conns=%zu)\n",
+    log_eventf(
+        LOG_LEVEL_INFO,
+        "server",
+        "listening on :%u (pool=%zu, max_conns=%zu)",
         (unsigned)srv->cfg.port,
         srv->cfg.db_pool_size,
         srv->cfg.max_conns
@@ -778,8 +874,7 @@ int server_run(server_t *srv) {
                 case EV_SIGNAL: {
                     struct signalfd_siginfo info = {};
                     while (read(srv->signal_fd, &info, sizeof(info)) > 0) {
-                        fprintf(stderr, "received signal %u, shutting down\n", info.ssi_signo);
-                        srv->running = false;
+                        begin_drain(srv, info.ssi_signo, now_ms);
                     }
                     break;
                 }
@@ -797,6 +892,7 @@ int server_run(server_t *srv) {
                     break;
             }
         }
+        maybe_finish_drain(srv, monotonic_ms());
     }
     return 0;
 }

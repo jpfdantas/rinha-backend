@@ -4,9 +4,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-static constexpr char DEFAULT_DB_URL[] =
-    "postgresql://rinha:rinha@127.0.0.1:5432/rinha";
+static constexpr char LOCAL_MIGRATIONS_DIR[] = "db/migrations";
+static constexpr char INSTALLED_MIGRATIONS_DIR[] = "/usr/local/share/rinha/migrations";
+
+typedef struct {
+    const char *name;
+    int value;
+} enum_entry_t;
 
 [[nodiscard]] static bool parse_uint_env(
     const char *name,
@@ -45,6 +51,43 @@ static constexpr char DEFAULT_DB_URL[] =
     return true;
 }
 
+[[nodiscard]] static bool parse_enum_env(
+    const char *name,
+    const enum_entry_t *entries,
+    size_t entry_count,
+    int default_val,
+    int *out
+) {
+    const char *raw = getenv(name);
+    if (raw == nullptr || raw[0] == '\0') {
+        *out = default_val;
+        return true;
+    }
+    for (size_t i = 0; i < entry_count; i++) {
+        if (strcmp(raw, entries[i].name) == 0) {
+            *out = entries[i].value;
+            return true;
+        }
+    }
+    fprintf(stderr, "invalid %s='%s'\n", name, raw);
+    return false;
+}
+
+[[nodiscard]] static bool copy_bounded_str(
+    const char *name,
+    const char *src,
+    char *dst,
+    size_t dst_cap
+) {
+    size_t len = strlen(src);
+    if (len >= dst_cap) {
+        fprintf(stderr, "invalid %s: exceeds %zu bytes\n", name, dst_cap - 1);
+        return false;
+    }
+    memcpy(dst, src, len + 1);
+    return true;
+}
+
 bool config_load(app_config_t *cfg) {
     if (cfg == nullptr) {
         return false;
@@ -77,16 +120,51 @@ bool config_load(app_config_t *cfg) {
     }
     cfg->request_timeout_ms = (uint32_t)val;
 
-    const char *db_url = getenv("DB_URL");
-    if (db_url == nullptr || db_url[0] == '\0') {
-        db_url = DEFAULT_DB_URL;
-    }
-
-    size_t db_url_len = strlen(db_url);
-    if (db_url_len >= sizeof(cfg->db_url)) {
-        fprintf(stderr, "invalid DB_URL: exceeds %zu bytes\n", sizeof(cfg->db_url) - 1);
+    if (!parse_uint_env("SHUTDOWN_TIMEOUT_MS", 100, 60000, RINHA_DEFAULT_SHUTDOWN_TIMEOUT_MS, &val)) {
         return false;
     }
-    memcpy(cfg->db_url, db_url, db_url_len + 1);
-    return true;
+    cfg->shutdown_timeout_ms = (uint32_t)val;
+
+    static const enum_entry_t log_levels[] = {
+        {"debug", LOG_LEVEL_DEBUG},
+        {"info", LOG_LEVEL_INFO},
+        {"warn", LOG_LEVEL_WARN},
+        {"error", LOG_LEVEL_ERROR},
+    };
+    int enum_val = 0;
+    if (!parse_enum_env("LOG_LEVEL", log_levels, sizeof(log_levels) / sizeof(log_levels[0]), LOG_LEVEL_INFO, &enum_val)) {
+        return false;
+    }
+    cfg->log_level = (log_level_t)enum_val;
+
+    static const enum_entry_t log_formats[] = {
+        {"json", LOG_FORMAT_JSON},
+        {"text", LOG_FORMAT_TEXT},
+    };
+    if (!parse_enum_env("LOG_FORMAT", log_formats, sizeof(log_formats) / sizeof(log_formats[0]), LOG_FORMAT_JSON, &enum_val)) {
+        return false;
+    }
+    cfg->log_format = (log_format_t)enum_val;
+
+    const char *db_url = getenv("DB_URL");
+    if (db_url == nullptr || db_url[0] == '\0') {
+        fprintf(stderr, "missing required environment variable: DB_URL\n");
+        return false;
+    }
+    if (!copy_bounded_str("DB_URL", db_url, cfg->db_url, sizeof(cfg->db_url))) {
+        return false;
+    }
+
+    const char *migrations_dir = getenv("MIGRATIONS_DIR");
+    if (migrations_dir == nullptr || migrations_dir[0] == '\0') {
+        migrations_dir = (access(LOCAL_MIGRATIONS_DIR, R_OK | X_OK) == 0)
+                             ? LOCAL_MIGRATIONS_DIR
+                             : INSTALLED_MIGRATIONS_DIR;
+    }
+    return copy_bounded_str(
+        "MIGRATIONS_DIR",
+        migrations_dir,
+        cfg->migrations_dir,
+        sizeof(cfg->migrations_dir)
+    );
 }
