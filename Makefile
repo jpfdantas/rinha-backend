@@ -31,6 +31,7 @@ $(BUILD_DIR)/conan_meson_native.ini: conanfile.txt
 
 $(BUILD_DIR)/build.ninja: $(BUILD_DIR)/conan_meson_native.ini meson.build
 	$(call meson_configure,$(BUILD_DIR),-Dbuildtype=debugoptimized)
+	ln -sfn $(BUILD_DIR)/compile_commands.json compile_commands.json
 
 setup: $(BUILD_DIR)/build.ninja
 
@@ -52,7 +53,7 @@ release: $(BUILD_DIR)/conan_meson_native.ini meson.build
 	$(MESON) compile -C $(RELEASE_DIR)
 
 clean:
-	rm -rf $(BUILD_DIR) $(ASAN_DIR) $(RELEASE_DIR)
+	rm -rf $(BUILD_DIR) $(ASAN_DIR) $(RELEASE_DIR) compile_commands.json
 
 distclean: clean
 	rm -rf $(CONAN_HOME)
