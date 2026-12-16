@@ -1,5 +1,7 @@
 bazel-*
+/external
 MODULE.bazel.lock
+compile_commands.json
 db-data/
 *.o
 *.so
