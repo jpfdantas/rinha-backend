@@ -1,0 +1,5 @@
+alias(
+    name = "rinha_server",
+    actual = "//src:rinha_server",
+    visibility = ["//visibility:public"],
+)

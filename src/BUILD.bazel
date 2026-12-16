@@ -1,0 +1,77 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("//tools:cc_opts.bzl", "RINHA_COPTS")
+
+cc_library(
+    name = "config",
+    srcs = ["config.c"],
+    hdrs = ["config.h"],
+    copts = RINHA_COPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "buf",
+    srcs = ["buf.c"],
+    hdrs = ["buf.h"],
+    copts = RINHA_COPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "util",
+    srcs = ["util.c"],
+    hdrs = ["util.h"],
+    copts = RINHA_COPTS,
+    visibility = ["//visibility:public"],
+    deps = [":buf"],
+)
+
+cc_library(
+    name = "http",
+    srcs = ["http.c"],
+    hdrs = ["http.h"],
+    copts = RINHA_COPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":buf",
+        ":util",
+    ],
+)
+
+cc_library(
+    name = "pg_pool",
+    srcs = ["pg_pool.c"],
+    hdrs = ["pg_pool.h"],
+    copts = RINHA_COPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":config",
+        "@postgres//:libpq",
+    ],
+)
+
+cc_library(
+    name = "server",
+    srcs = ["server.c"],
+    hdrs = ["server.h"],
+    copts = RINHA_COPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":buf",
+        ":config",
+        ":http",
+        ":pg_pool",
+    ],
+)
+
+cc_binary(
+    name = "rinha_server",
+    srcs = ["main.c"],
+    copts = RINHA_COPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":config",
+        ":server",
+        "//src/people:handler",
+    ],
+)

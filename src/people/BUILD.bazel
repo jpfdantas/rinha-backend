@@ -1,0 +1,47 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools:cc_opts.bzl", "RINHA_COPTS")
+
+cc_library(
+    name = "person",
+    srcs = ["person.c"],
+    hdrs = ["person.h"],
+    copts = RINHA_COPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src:buf",
+        "//src:util",
+        "@yyjson//:yyjson",
+    ],
+)
+
+cc_library(
+    name = "repository",
+    srcs = ["repository.c"],
+    hdrs = ["repository.h"],
+    copts = RINHA_COPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":person",
+        "//src:buf",
+        "//src:pg_pool",
+        "//src:util",
+        "@postgres//:libpq",
+    ],
+)
+
+cc_library(
+    name = "handler",
+    srcs = ["handler.c"],
+    hdrs = ["handler.h"],
+    copts = RINHA_COPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":person",
+        ":repository",
+        "//src:buf",
+        "//src:http",
+        "//src:pg_pool",
+        "//src:server",
+        "//src:util",
+    ],
+)

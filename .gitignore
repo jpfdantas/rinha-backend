@@ -1,0 +1,9 @@
+bazel-*
+MODULE.bazel.lock
+db-data/
+*.o
+*.so
+*.swp
+*~
+.vscode/
+.idea/

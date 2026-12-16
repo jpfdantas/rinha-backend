@@ -1,0 +1,26 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("//tools:cc_opts.bzl", "RINHA_COPTS")
+
+cc_test(
+    name = "person_test",
+    size = "small",
+    srcs = ["person_test.c"],
+    copts = RINHA_COPTS,
+    deps = [
+        "//src:buf",
+        "//src/people:person",
+        "//tests:test_harness",
+    ],
+)
+
+cc_test(
+    name = "handler_test",
+    size = "small",
+    srcs = ["handler_test.c"],
+    copts = RINHA_COPTS,
+    deps = [
+        "//src:http",
+        "//src/people:handler",
+        "//tests:test_harness",
+    ],
+)

@@ -1,0 +1,33 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("//tools:cc_opts.bzl", "RINHA_COPTS")
+
+cc_library(
+    name = "test_harness",
+    hdrs = ["test_harness.h"],
+    copts = RINHA_COPTS,
+    visibility = ["//tests:__subpackages__"],
+)
+
+cc_test(
+    name = "util_test",
+    size = "small",
+    srcs = ["util_test.c"],
+    copts = RINHA_COPTS,
+    deps = [
+        ":test_harness",
+        "//src:buf",
+        "//src:util",
+    ],
+)
+
+cc_test(
+    name = "http_test",
+    size = "small",
+    srcs = ["http_test.c"],
+    copts = RINHA_COPTS,
+    deps = [
+        ":test_harness",
+        "//src:buf",
+        "//src:http",
+    ],
+)

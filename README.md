@@ -1,0 +1,109 @@
+# Rinha de Backend 2023 Q3 — C23 + Bazel
+
+Implementação da API de **pessoas** da [Rinha de Backend (Edição 2023 Q3)](https://github.com/zanfranceschi/rinha-de-backend-2023-q3) escrita em **C23 (`-std=c23`)**, compilada com **Bazel 9.3.3 (Bzlmod)** e executada sobre **PostgreSQL 17** e **Nginx** dentro do limite oficial de **1.5 CPU** e **3.0 GB RAM**.
+
+## Estrutura do Código
+
+Organização vertical inspirada em pacotes Go — código interno em inglês e apenas o contrato externo (rotas `/pessoas`, `/contagem-pessoas`, JSON e schema SQL) em português:
+
+```text
+src/
+├── main.c                  # Composition root: liga config, people handler e server
+├── config.{h,c}            # Variáveis de ambiente
+├── buf.{h,c}               # Buffer dinâmico com limite máximo
+├── util.{h,c}              # UTF-8, data ISO, UUID v4, escape LIKE, literal TEXT[]
+├── http.{h,c}              # HTTP/1.1 puro (sem conhecimento do domínio)
+├── pg_pool.{h,c}           # Pool assíncrono libpq genérico
+├── server.{h,c}            # Reactor epoll genérico (delega via http_handler_t)
+└── people/                 # Fatia vertical do recurso /pessoas
+    ├── person.{h,c}        # DTOs, validação de domínio e JSON (yyjson)
+    ├── repository.{h,c}    # Prepared statements SQL e decodificação PGresult
+    └── handler.{h,c}       # Roteamento /pessoas, /pessoas/:id, /contagem-pessoas
+tests/
+├── util_test.c
+├── http_test.c
+└── people/
+    ├── person_test.c
+    └── handler_test.c
+```
+
+## Arquitetura
+
+- **Reactor único (`epoll`) single-thread**: zero locks, zero `pthread`, memória baixa (~10–20 MB por instância), keep-alive HTTP/1.1, suporte a pipelining, `Transfer-Encoding: chunked`, `timerfd` (backoff/idle/timeout) e `signalfd` (graceful shutdown em `SIGINT`/`SIGTERM`).
+- **`libpq` assíncrono com pool pré-alocado**: conexões não-bloqueantes registradas diretamente no `epoll` (`PQconnectStart`/`PQconnectPoll` → `PQsendPrepare` → `PQsendQueryPrepared`), fila FIFO de espera quando o pool satura e drenagem segura caso o cliente desconecte no meio de uma query.
+- **JSON via `yyjson` (BCR)**: parsing estrito para `POST /pessoas` (distinguindo `400` e `422`) e serialização segura usando `array_to_json(stack)::text` do PostgreSQL via `yyjson_mut_obj_add_raw`.
+- **PostgreSQL 17 durável (`logged`, `fsync=on`, `synchronous_commit=on`)**: coluna gerada `busca` usando função `IMMUTABLE` `stack_to_search_text(TEXT[])` e índice GIN `pg_trgm`.
+- **Dependências 100% via Bzlmod (BCR)**: `rules_cc` (`0.2.30`), `yyjson` (`0.10.0`) e `postgres` (`18.4.bcr.1`, target `@postgres//:libpq`) declarados diretamente em `MODULE.bazel` — sem `pkg-config`, sem `libpq-dev`/`libpq-devel` e sem Starlark customizado de repositório.
+
+## Limites de Recursos (`compose.yaml`)
+
+| Serviço | CPU | Memória |
+|---|---:|---:|
+| `nginx` (`1.27-alpine`) | `0.20` | `100MB` |
+| `api01` (`rinha_server`) | `0.35` | `200MB` |
+| `api02` (`rinha_server`) | `0.35` | `200MB` |
+| `db` (`postgres:17-alpine`) | `0.60` | `2500MB` |
+| **Total** | **`1.50`** | **`3000MB`** |
+
+## Contrato da API
+
+- `POST /pessoas` → `201 Created` (`Location: /pessoas/<uuid>`), `400` ou `422`
+- `GET /pessoas/<id>` → `200 OK` ou `404 Not Found`
+- `GET /pessoas?t=<termo>` → `200 OK` (array JSON até 50 itens) ou `400 Bad Request`
+- `GET /contagem-pessoas` → `200 OK` (`text/plain`)
+
+## Build e Testes com Podman / Docker
+
+Rodar os testes unitários C23 (incluindo AddressSanitizer + UBSan) dentro do stage `test`:
+
+```bash
+podman build --target test -f Containerfile -t rinha-c23-test .
+```
+
+Subir a stack completa na porta `9999`:
+
+```bash
+podman compose -f compose.yaml up -d --build
+# ou com Docker:
+docker compose -f compose.yaml up -d --build
+```
+
+Executar o smoke test E2E:
+
+```bash
+./scripts/smoke_test.sh http://localhost:9999
+```
+
+Verificar uso do índice `pg_trgm`:
+
+```bash
+podman compose -f compose.yaml exec db psql -U rinha -d rinha -c \
+  "EXPLAIN SELECT id, apelido, nome, nascimento::text, array_to_json(stack)::text FROM pessoas WHERE busca ILIKE '%postgres%' ESCAPE '\\' LIMIT 50;"
+```
+
+Encerrar a stack:
+
+```bash
+podman compose -f compose.yaml down -v
+```
+
+## Build Local no Fedora 45
+
+Para compilar e testar diretamente no host (sem container):
+
+```bash
+sudo dnf install -y gcc gcc-c++ python3 unzip zip
+
+# Instalar Bazelisk (exemplo x86_64)
+curl -fsSL -o ~/.local/bin/bazel \
+  https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64
+chmod +x ~/.local/bin/bazel
+```
+
+Depois, dentro do repositório (o `.bazelversion` fixa o Bazel `9.3.3`):
+
+```bash
+bazel build --config=opt //src:rinha_server
+bazel test //...
+bazel test --config=asan //...
+```
