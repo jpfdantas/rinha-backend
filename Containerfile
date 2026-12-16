@@ -1,42 +1,44 @@
 FROM docker.io/library/debian:trixie-slim AS base
 
-ARG BAZELISK_VERSION=1.31.0
-ARG TARGETARCH=amd64
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bison \
     build-essential \
     ca-certificates \
-    curl \
+    cmake \
+    flex \
+    m4 \
+    meson \
+    ninja-build \
+    perl \
+    pkg-config \
     python3 \
-    unzip \
-    zip \
+    python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
-RUN arch="${TARGETARCH}"; \
-    if [ -z "${arch}" ]; then \
-        case "$(uname -m)" in \
-            x86_64) arch="amd64" ;; \
-            aarch64) arch="arm64" ;; \
-            *) echo "Unsupported arch: $(uname -m)" >&2; exit 1 ;; \
-        esac; \
-    fi; \
-    curl -fsSL -o /usr/local/bin/bazel \
-        "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-${arch}" \
-    && chmod +x /usr/local/bin/bazel
+RUN python3 -m venv /opt/conan \
+    && /opt/conan/bin/pip install --no-cache-dir conan \
+    && ln -s /opt/conan/bin/conan /usr/local/bin/conan
 
 WORKDIR /workspace
+ENV CONAN_HOME=/opt/conan-cache
 
-COPY .bazelversion .bazelrc .bazelignore BUILD.bazel MODULE.bazel ./
-COPY tools ./tools
+COPY conanfile.txt ./
+RUN conan profile detect && conan install . --output-folder=build --build=missing
+
+COPY meson.build ./
 COPY src ./src
 COPY tests ./tests
 
 FROM base AS test
-RUN bazel test //... && bazel test --config=asan //...
+RUN meson setup build --native-file build/conan_meson_native.ini -Dc_std=c23 -Dbuildtype=debugoptimized \
+    && meson test -C build --print-errorlogs
+RUN meson setup build-asan --native-file build/conan_meson_native.ini -Dc_std=c23 -Dbuildtype=debug -Db_sanitize=address,undefined \
+    && meson test -C build-asan --print-errorlogs
 
 FROM base AS builder
-RUN bazel build --config=opt //src:rinha_server \
-    && cp bazel-bin/src/rinha_server /tmp/rinha_server \
+RUN meson setup build-release --native-file build/conan_meson_native.ini -Dc_std=c23 -Dbuildtype=release -Db_lto=true \
+    && meson compile -C build-release \
+    && cp build-release/rinha_server /tmp/rinha_server \
     && ldd /tmp/rinha_server
 
 FROM docker.io/library/debian:trixie-slim AS runtime

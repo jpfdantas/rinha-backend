@@ -1,0 +1,6 @@
+.git/
+.conan2/
+build/
+build-asan/
+build-release/
+db-data/

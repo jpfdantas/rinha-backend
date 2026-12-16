@@ -1,0 +1,11 @@
+[requires]
+yyjson/[>=0.10 <1]
+libpq/[>=17 <19]
+
+[options]
+*:shared=False
+libpq/*:with_openssl=False
+
+[generators]
+PkgConfigDeps
+MesonToolchain

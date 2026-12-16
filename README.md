@@ -1,6 +1,6 @@
-# Rinha de Backend 2023 Q3 — C23 + Bazel
+# Rinha de Backend 2023 Q3 — C23 + Meson + Conan
 
-Implementação da API de **pessoas** da [Rinha de Backend (Edição 2023 Q3)](https://github.com/zanfranceschi/rinha-de-backend-2023-q3) escrita em **C23 (`-std=c23`)**, compilada com **Bazel 9.3.3 (Bzlmod)** e executada sobre **PostgreSQL 17** e **Nginx** dentro do limite oficial de **1.5 CPU** e **3.0 GB RAM**.
+Implementação da API de **pessoas** da [Rinha de Backend (Edição 2023 Q3)](https://github.com/zanfranceschi/rinha-de-backend-2023-q3) escrita em **C23 (`-std=c23`)**, compilada com **Meson + Conan 2** e executada sobre **PostgreSQL 17** e **Nginx** dentro do limite oficial de **1.5 CPU** e **3.0 GB RAM**.
 
 ## Estrutura do Código
 
@@ -31,9 +31,9 @@ tests/
 
 - **Reactor único (`epoll`) single-thread**: zero locks, zero `pthread`, memória baixa (~10–20 MB por instância), keep-alive HTTP/1.1, suporte a pipelining, `Transfer-Encoding: chunked`, `timerfd` (backoff/idle/timeout) e `signalfd` (graceful shutdown em `SIGINT`/`SIGTERM`).
 - **`libpq` assíncrono com pool pré-alocado**: conexões não-bloqueantes registradas diretamente no `epoll` (`PQconnectStart`/`PQconnectPoll` → `PQsendPrepare` → `PQsendQueryPrepared`), fila FIFO de espera quando o pool satura e drenagem segura caso o cliente desconecte no meio de uma query.
-- **JSON via `yyjson` (BCR)**: parsing estrito para `POST /pessoas` (distinguindo `400` e `422`) e serialização segura usando `array_to_json(stack)::text` do PostgreSQL via `yyjson_mut_obj_add_raw`.
+- **JSON via `yyjson` (Conan)**: parsing estrito para `POST /pessoas` (distinguindo `400` e `422`) e serialização segura usando `array_to_json(stack)::text` do PostgreSQL via `yyjson_mut_obj_add_raw`.
 - **PostgreSQL 17 durável (`logged`, `fsync=on`, `synchronous_commit=on`)**: coluna gerada `busca` usando função `IMMUTABLE` `stack_to_search_text(TEXT[])` e índice GIN `pg_trgm`.
-- **Dependências 100% via Bzlmod (BCR)**: `rules_cc` (`0.2.30`), `yyjson` (`0.10.0`) e `postgres` (`18.4.bcr.1`, target `@postgres//:libpq`) declarados diretamente em `MODULE.bazel` — sem `pkg-config`, sem `libpq-dev`/`libpq-devel` e sem Starlark customizado de repositório.
+- **Dependências locais via Conan 2 + Meson**: `yyjson` e `libpq` declarados em `conanfile.txt`, instalados e compilados estaticamente em `.conan2/` (`CONAN_HOME=$(CURDIR)/.conan2`), integrados ao `meson.build` via `PkgConfigDeps` + `MesonToolchain` e indexados nativamente pelo `clangd` via `.clangd` (`build/compile_commands.json`).
 
 ## Limites de Recursos (`compose.yaml`)
 
@@ -92,18 +92,14 @@ podman compose -f compose.yaml down -v
 Para compilar e testar diretamente no host (sem container):
 
 ```bash
-sudo dnf install -y gcc gcc-c++ python3 unzip zip
-
-# Instalar Bazelisk (exemplo x86_64)
-curl -fsSL -o ~/.local/bin/bazel \
-  https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64
-chmod +x ~/.local/bin/bazel
+sudo dnf install -y gcc meson ninja-build cmake perl-core libasan libubsan clang-tools-extra conan
 ```
 
-Depois, dentro do repositório (o `.bazelversion` fixa o Bazel `9.3.3`):
+Depois, dentro do repositório (todas as dependências são baixadas e compiladas em `.conan2/`):
 
 ```bash
-bazel build --config=opt //src:rinha_server
-bazel test //...
-bazel test --config=asan //...
+make build     # gera build/rinha_server e build/compile_commands.json
+make test      # roda os testes unitários
+make asan      # roda os testes com AddressSanitizer + UBSan
+make release   # gera build-release/rinha_server com -O3 + LTO
 ```
